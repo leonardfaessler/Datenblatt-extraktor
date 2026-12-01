@@ -38,8 +38,11 @@ FELDER = {
     "bemerkung":             ("string", "Unsicherheiten, Umrechnungen, Besonderheiten"),
 }
 
-# Daraus bauen wir ein "Werkzeug", das Claude ausfüllen muss.
-# So bekommen wir garantiert sauberes JSON statt freiem Text.
+# Daraus bauen wir ein "Werkzeug" (Tool) – wie ein Formular für Claude:
+# Name + Beschreibung + Eingabe-Schema (welche Felder, welcher Typ).
+# Claude füllt das Formular aus, statt freien Text zu schreiben.
+# "varianten" ist eine LISTE, weil ein Datenblatt oft mehrere Motoren enthält.
+# [typ, "null"] heisst: Zahl/Text ODER leer, falls der Wert fehlt.
 WERKZEUG = {
     "name": "motordaten_speichern",
     "description": "Speichert die Kennwerte aller Motorvarianten aus einem Datenblatt.",
@@ -63,6 +66,7 @@ WERKZEUG = {
     },
 }
 
+# Die Anweisung (Prompt): sagt Claude, WIE die Felder zu füllen sind.
 ANWEISUNG = """Du bist Ingenieur und erfasst Motordaten für eine Angebotsdatenbank.
 Lies das angehängte Datenblatt und gib ALLE Motorvarianten darin zurück,
 jeweils eine Zeile pro Variante (z.B. pro Nennspannung oder Artikelnummer).
@@ -80,8 +84,10 @@ Regeln:
 # 3) Ein einzelnes PDF an Claude schicken
 # ---------------------------------------------------------------
 def datenblatt_auslesen(client, pdf_pfad):
+    # PDF als Text-Code (Base64) verpacken, damit es in die API-Anfrage passt
     pdf_base64 = base64.standard_b64encode(pdf_pfad.read_bytes()).decode("utf-8")
 
+    # API-Anfrage: Modell, max. Antwortlänge, Werkzeug, dann PDF + Anweisung
     antwort = client.messages.create(
         model=MODELL,
         max_tokens=4000,
@@ -111,6 +117,7 @@ def datenblatt_auslesen(client, pdf_pfad):
                 varianten = json.loads(varianten)             #   -> Text in echte Python-Liste umwandeln
             varianten = [v for v in varianten if isinstance(v, dict)]   # nur echte Datensätze behalten
             return varianten, antwort.usage
+    # Kein Werkzeug benutzt (möglich wegen "auto") -> leere Liste, erscheint als "0 Varianten"
     return [], antwort.usage
 
 
@@ -130,15 +137,17 @@ def main():
         print(f"-> {pdf.name} ...", end=" ", flush=True)
         try:
             varianten, usage = datenblatt_auslesen(client, pdf)
-        except Exception as fehler:
+        except Exception as fehler:          # ein kaputtes PDF stoppt nicht das ganze Programm
             print(f"FEHLER: {fehler}")
             continue
 
+        # Tokens zählen = Kosten im Blick behalten
         tokens_in += usage.input_tokens
         tokens_out += usage.output_tokens
         for v in varianten:
             v["datei"] = pdf.name
-            # Mechanische Nennleistung selbst berechnen: P = M * omega
+            # Plausibilitätsprüfung: mechanische Nennleistung selbst berechnen, P = M * omega.
+            # In Excel steht sie neben leistung_hersteller_W -> grosse Abweichung = Wert prüfen.
             m = v.get("nennmoment_mNm")             # Moment in mNm
             n = v.get("nenndrehzahl_rpm")           # Drehzahl in U/min
             if m is not None and n is not None:     # nur rechnen, wenn beide Werte da sind
